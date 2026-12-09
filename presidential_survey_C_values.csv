@@ -1,0 +1,13 @@
+key,election_year,anchor_party,anchor_candidate,survey_round,C_pct,include,note
+1998|PMP,1998,PMP,Estrada,SWS Dec 1997,18.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Dec 1997)
+2004|Lakas-CMD,2004,Lakas-CMD,Arroyo,SWS Nov 2003,17.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Nov 2003)
+2004|LDP,2004,LDP,Poe (FPJ),SWS Nov 2003,25.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Nov 2003)
+2004|Aksyon,2004,Aksyon,Roco,SWS Nov 2003,18.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Nov 2003)
+2010|Liberal,2010,Liberal,Aquino,Pulse Asia Oct 2009,44.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Oct 2009 *)
+2010|Nacionalista,2010,Nacionalista,Villar,Pulse Asia Oct 2009,19.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Oct 2009 *)
+2016|Liberal,2016,Liberal,Roxas,Pulse Asia Sep 2015,20.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Sep 2015)
+2016|NPC,2016,NPC,Poe,Pulse Asia Sep 2015,26.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Sep 2015)
+2022|PFP,2022,PFP,Marcos Jr.,Pulse Asia Sep 2021,15.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Sep 2021)
+2022|Liberal,2022,Liberal,Robredo,Pulse Asia Sep 2021,8.0,yes,Confirmed in Aguirre_SurveyDataset.xlsx (pre-COC round: Sep 2021)
+1992|Liberal,1992,Liberal,,,,no,No single-choice pre-filing survey data for 1992 (dyad paper rule)
+2022|Bayan Muna,2022,Bayan Muna,,,,no,Bloc fielded no presidential candidate

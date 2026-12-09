@@ -1,0 +1,439 @@
+---
+title: "Replication: Party-Level Determinants of Electoral Coalition Entry"
+subtitle: "A Multinomial Logit Analysis of Philippine Political Parties, 1992--2022"
+author: "Arjan Aguirre"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 7, fig.height = 4)
+```
+
+This document reproduces every table, figure, and number in the paper *Party-Level Determinants of
+Electoral Coalition Entry* (`paper/MLE_Final_Paper.tex`). The multinomial logit log-likelihood is
+written by hand and maximized with `optim()`; `nnet::multinom()` is used only to validate it.
+
+**Folder layout** (run this file from the replication folder):
+
+```
+coalition_replication.Rmd
+data/Party-election_PH_Dataset_updated.xlsx   party-election dataset (N = 349; the analysis uses the 172 presidential rows)
+data/presidential_survey_C_values.csv         candidate-viability values for the coalition-level analysis
+data/Aguirre_SurveyDataset.xlsx               original presidential survey dataset (source of the C values)
+figures/                                      created by this file
+```
+
+**Outcome coding:** `coalition` = 0 independent (reference), 1 incumbent coalition, 2 challenger coalition.
+
+# Packages
+
+```{r packages}
+library(readxl)
+library(dplyr)
+library(stringr)
+library(ggplot2)
+library(nnet)   # only used to VALIDATE the hand-coded estimator
+# MASS is called as MASS::mvrnorm() so it does not mask dplyr::select
+
+dir.create("figures", showWarnings = FALSE)
+set.seed(1234)
+```
+
+# 1. Data
+
+Presidential-election cycles only (1992--2022), 172 party-elections. Continuous predictors are standardized;
+anchor variables are set to zero for independents (they have no anchor).
+
+```{r data}
+# ------------------------------------------------------------------------------
+# 1. Data
+# ------------------------------------------------------------------------------
+raw <- read_excel(file.path("data", "Party-election_PH_Dataset_updated.xlsx"))
+
+clean_party <- function(x) {                  # party ID for clustering
+  x   <- str_squish(x)
+  acr <- str_match(x, "\\(([A-Za-z-]+)\\)")[, 2]
+  toupper(ifelse(!is.na(acr), acr, x))
+}
+zs <- function(x) as.numeric(scale(x))        # standardize: mean 0, SD 1
+
+d <- raw %>%
+  filter(pres_cycle == 1) %>%                 # six presidential elections
+  mutate(
+    party_id     = recode(clean_party(party_name), "MAKABYAN" = "MAKABAYAN"),
+    reach        = as.numeric(pres_part > 0) + senate_part + house_part,  # 0-3 arenas
+    lag1         = as.numeric(coalition_lag == 1),   # previously incumbent coalition
+    lag2         = as.numeric(coalition_lag == 2),   # previously challenger coalition
+    anc_seat_raw = coalesce(coalition_anchor_seatshare, 0),  # 0 for independents
+    anc_vote_raw = coalesce(coalition_anchor_votes, 0),
+    seat_z       = zs(seatshare_lag),
+    vote_z       = zs(votes_lag),
+    ancseat_z    = zs(anc_seat_raw),
+    ancvote_z    = zs(anc_vote_raw),
+    ideo_z       = zs(ideo_distance)
+  )
+stopifnot(nrow(d) == 172, all(table(d$coalition) == c(92, 22, 58)))
+print(sort(unique(d$party_id)))               # CHECK party IDs by hand
+y <- d$coalition                              # coded 0, 1, 2
+
+# Progressive models
+models <- list(
+  M1 = c("seat_z", "vote_z"),                                    # party resources
+  M2 = c("seat_z", "vote_z", "reach"),                           # + electoral reach
+  M3 = c("seat_z", "vote_z", "reach", "lag1", "lag2"),           # + prior experience
+  M4 = c("seat_z", "vote_z", "reach", "lag1", "lag2",
+         "ancseat_z", "ancvote_z"),                              # + anchor strength (primary)
+  M5 = c("seat_z", "vote_z", "reach", "lag1", "lag2",
+         "ancseat_z", "ancvote_z", "ideo_z")                     # + ideology
+)
+design <- function(cols) cbind("(Intercept)" = 1, as.matrix(d[, cols, drop = FALSE]))
+```
+
+# 2. Likelihood and estimation
+
+Stochastic component: `y_i ~ Multinomial(1, pi_i)`. Systematic component: softmax of `x_i b_j` with `b_0 = 0`.
+The optimizer minimizes the negative log-likelihood (optionally plus a normal penalty); the Hessian gives the
+variance, and a clustered sandwich estimator uses the per-observation scores.
+
+```{r likelihood}
+# ------------------------------------------------------------------------------
+# 2. Likelihood: pi_ij = exp(x_i b_j) / sum_m exp(x_i b_m), b_0 = 0
+#    theta = (b_1', b_2')': first K elements incumbent, next K challenger
+# ------------------------------------------------------------------------------
+log_probs <- function(theta, X) {
+  K   <- ncol(X)
+  B   <- cbind(0, matrix(theta, nrow = K))        # K x 3, column 1 = reference
+  eta <- X %*% B
+  eta <- eta - apply(eta, 1, max)                 # numerical stability
+  eta - log(rowSums(exp(eta)))
+}
+probs  <- function(theta, X) exp(log_probs(theta, X))
+loglik <- function(theta, X, y) sum(log_probs(theta, X)[cbind(seq_len(nrow(X)), y + 1)])
+
+# Objective to MINIMIZE. With sd = NULL it is the negative log-likelihood (plain MLE).
+# With sd given it adds the penalty  sum(theta^2 / (2 sd^2))  (penalized likelihood).
+nll_fn <- function(theta, X, y, sd = NULL) {
+  val <- -loglik(theta, X, y)
+  if (!is.null(sd)) val <- val + 0.5 * sum((theta / rep(sd, 2))^2)
+  val
+}
+nll_grad <- function(theta, X, y, sd = NULL) {
+  P <- probs(theta, X)
+  Y <- sapply(0:2, function(j) as.numeric(y == j))
+  g <- -as.vector(crossprod(X, Y - P)[, 2:3])
+  if (!is.null(sd)) g <- g + theta / rep(sd, 2)^2
+  g
+}
+scores <- function(theta, X, y) {                 # per-observation scores (N x 2K)
+  P <- probs(theta, X)
+  Y <- sapply(0:2, function(j) as.numeric(y == j))
+  cbind(X * (Y[, 2] - P[, 2]), X * (Y[, 3] - P[, 3]))
+}
+
+fit_mnl <- function(X, y, cluster = NULL, sd = NULL) {
+  K   <- ncol(X)
+  opt <- optim(rep(0, 2 * K), nll_fn, gr = nll_grad, X = X, y = y, sd = sd,
+               method = "BFGS", hessian = TRUE,
+               control = list(maxit = 5000, reltol = 1e-12))
+  theta <- opt$par
+  names(theta) <- c(paste0("inc:", colnames(X)), paste0("chall:", colnames(X)))
+  V <- tryCatch(solve(opt$hessian), error = function(e) matrix(NA_real_, 2 * K, 2 * K))
+  out <- list(par = theta, V = V, K = K, N = nrow(X), cols = colnames(X),
+              ll = loglik(theta, X, y), pll = -opt$value, conv = opt$convergence,
+              maxcoef = max(abs(theta)), V_cl = NULL)
+  if (!is.null(cluster) && !anyNA(V)) {           # clustered sandwich (Stata-style G/(G-1))
+    Sg <- rowsum(scores(theta, X, y), group = cluster)
+    out$G    <- nrow(Sg)
+    out$V_cl <- out$G / (out$G - 1) * V %*% crossprod(Sg) %*% V
+  }
+  out
+}
+coef_table <- function(fit) {
+  V  <- if (!is.null(fit$V_cl)) fit$V_cl else fit$V
+  se <- sqrt(diag(V))
+  data.frame(term = names(fit$par), b = fit$par, se = se, z = fit$par / se,
+             p = 2 * pnorm(-abs(fit$par / se)), row.names = NULL)
+}
+```
+
+# 3. Model building, separation, and penalized likelihood
+
+M1--M3 by plain maximum likelihood; M4--M5 show perfect separation (anchor vote share is zero for every
+independent and positive for every entrant), so they are estimated by penalized likelihood.
+**Paper Tables 3, 4, and 5.**
+
+```{r models}
+# ------------------------------------------------------------------------------
+# 3. Model-building sequence by plain MLE, with likelihood ratio tests
+# ------------------------------------------------------------------------------
+fits_mle <- lapply(models, function(cols) fit_mnl(design(cols), y, cluster = d$party_id))
+
+seq_table <- function(fits, objective = c("ll", "pll")) {
+  objective <- match.arg(objective)
+  prev <- NULL; prev_K <- NULL; rows <- list()
+  for (m in names(fits)) {
+    f <- fits[[m]]; obj <- f[[objective]]
+    lr <- if (is.null(prev)) NA else 2 * (obj - prev)
+    df <- if (is.null(prev)) NA else 2 * (f$K - prev_K)
+    rows[[m]] <- data.frame(model = m, logLik = obj, deviance = -2 * obj,
+                            AIC = -2 * obj + 2 * (2 * f$K), BIC = -2 * obj + log(f$N) * (2 * f$K),
+                            LR = lr, df = df, p = if (is.na(lr)) NA else pchisq(lr, df, lower.tail = FALSE),
+                            max_abs_coef = f$maxcoef, conv_code = f$conv)
+    prev <- obj; prev_K <- f$K
+  }
+  do.call(rbind, rows)
+}
+print(seq_table(fits_mle, "ll"), digits = 4, row.names = FALSE)
+
+# ------------------------------------------------------------------------------
+# 3b. SEPARATION DIAGNOSIS (Ward & Ahlquist Ch. 4; Zorn 2005)
+#     Anchor variables are set to 0 for independents, so anchor vote share is
+#     positive for every coalition entrant and zero for every independent party.
+#     That predicts "independent vs. entrant" perfectly -> the MLE for M4/M5
+#     does not exist: coefficients and the log-likelihood keep growing.
+#     Symptoms: huge max_abs_coef above, missing/huge standard errors.
+# ------------------------------------------------------------------------------
+print(table(coalition = d$coalition, anchor_vote_positive = d$anc_vote_raw > 0))
+
+# ------------------------------------------------------------------------------
+# 3c. Penalized likelihood (the fix). A normal ("ridge") penalty is subtracted
+#     from the log-likelihood:
+#         l*(beta) = l(beta) - sum_j sum_l beta_jl^2 / (2 sd_l^2)
+#     Penalty scales: 1.5 for intercepts and anchor variables, 1 for other
+#     party-level variables, 0.5 for ideology.
+#     NOTE: these are penalized-likelihood estimates, not pure MLEs.
+# ------------------------------------------------------------------------------
+pen_sd <- c("(Intercept)" = 1.5, seat_z = 1, vote_z = 1, reach = 1, lag1 = 1, lag2 = 1,
+              ancseat_z = 1.5, ancvote_z = 1.5, ideo_z = 0.5)
+fits_pen <- lapply(models, function(cols) {
+  X <- design(cols)
+  fit_mnl(X, y, cluster = d$party_id, sd = pen_sd[colnames(X)])
+})
+print(seq_table(fits_pen, "pll"), digits = 4, row.names = FALSE)  # LR is approximate here
+print(coef_table(fits_pen$M4), digits = 3)
+```
+
+# 4. Validation against a canned routine
+
+The hand-coded estimator should reproduce `nnet::multinom()` on M3, where the MLE exists.
+
+```{r validation}
+# ------------------------------------------------------------------------------
+# 4. VALIDATION of the hand-coded likelihood on a model where the MLE exists (M3)
+# ------------------------------------------------------------------------------
+X3 <- design(models$M3)
+nn_dat <- data.frame(y = factor(y, levels = 0:2), X3[, -1])
+m_nn   <- nnet::multinom(y ~ ., data = nn_dat, maxit = 2000, trace = FALSE)
+B_hand <- matrix(fits_mle$M3$par, nrow = fits_mle$M3$K,
+                 dimnames = list(colnames(X3), c("1", "2")))
+B_nn   <- t(coef(m_nn))
+cat("M3: max |coef difference| hand-coded vs nnet:",
+    max(abs(B_hand[rownames(B_nn), ] - B_nn)), "\n")
+cat("M3: logLik hand-coded:", fits_mle$M3$ll, "| nnet:", as.numeric(logLik(m_nn)), "\n")
+```
+
+# 5. Simulation-based quantities of interest
+
+Predicted probabilities for a typical party (King, Tomz and Wittenberg 2000). **Paper Table 6 and the figures.**
+
+```{r simulation}
+# ------------------------------------------------------------------------------
+# 5. Simulation-based quantities of interest (King, Tomz & Wittenberg 2000), M4
+#    Draw theta ~ N(theta_hat, V). Predictions are for a typical party: continuous
+#    variables at their means (0 after standardizing; reach at its mean), prior
+#    status at its modal category (previously independent) unless varied.
+# ------------------------------------------------------------------------------
+set.seed(1234)
+fit4  <- fits_pen$M4
+X4    <- design(models$M4)
+draws <- MASS::mvrnorm(2000, mu = fit4$par, Sigma = fit4$V_cl)
+outcomes <- c("Independent", "Incumbent coalition", "Challenger coalition")
+
+typical <- colMeans(X4)                       # intercept = 1; standardized variables = 0
+typical[c("lag1", "lag2")] <- 0               # modal category: previously independent
+scenario_probs <- function(draws, changes) {
+  x <- typical
+  for (nm in names(changes)) x[nm] <- changes[[nm]]
+  t(apply(draws, 1, function(th) probs(th, matrix(x, nrow = 1))))   # S x 3
+}
+summ <- function(M, label) data.frame(
+  scenario = label, outcome = outcomes, mean = colMeans(M),
+  lo = apply(M, 2, quantile, 0.025), hi = apply(M, 2, quantile, 0.975))
+
+# (a) Prior coalition experience (H4)
+p_none <- scenario_probs(draws, list(lag1 = 0, lag2 = 0))
+p_inc  <- scenario_probs(draws, list(lag1 = 1, lag2 = 0))
+p_chal <- scenario_probs(draws, list(lag1 = 0, lag2 = 1))
+pp <- rbind(summ(p_none, "Previously independent"),
+            summ(p_inc,  "Previously incumbent"),
+            summ(p_chal, "Previously challenger"))
+print(pp, digits = 3)
+fig_prior <- ggplot(pp, aes(scenario, mean, ymin = lo, ymax = hi)) +
+  geom_pointrange() + facet_wrap(~ outcome) +
+  labs(x = NULL, y = "Predicted probability",
+       title = "Predicted coalition choice by prior coalition status (M4)",
+       subtitle = "Points: simulation mean; bars: 95% interval") +
+  theme_bw() + theme(axis.text.x = element_text(angle = 30, hjust = 1))
+print(fig_prior)
+ggsave(file.path("figures", "fig_prior_experience.pdf"), fig_prior, width = 7, height = 3.5)
+
+# (b) Anchor party seat share (standardized), minimum to maximum
+grid <- seq(min(d$ancseat_z), max(d$ancseat_z), length.out = 25)
+pa <- do.call(rbind, lapply(grid, function(g)
+  summ(scenario_probs(draws, list(ancseat_z = g)), as.character(g)) %>% mutate(x = g)))
+fig_anchor <- ggplot(pa, aes(x, mean, colour = outcome, fill = outcome)) +
+  geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.15, colour = NA) +
+  geom_line() +
+  labs(x = "Anchor party seat share (standardized)", y = "Predicted probability",
+       title = "Predicted coalition choice across anchor strength (M4)") +
+  theme_bw()
+print(fig_anchor)
+ggsave(file.path("figures", "fig_anchor_strength.pdf"), fig_anchor, width = 7, height = 4)
+
+# (c) Reach: first difference between 0 and 3 arenas (H3)
+r0 <- scenario_probs(draws, list(reach = 0)); r3 <- scenario_probs(draws, list(reach = 3))
+print(data.frame(outcome = outcomes, fd_mean = colMeans(r3 - r0),
+                 lo = apply(r3 - r0, 2, quantile, 0.025),
+                 hi = apply(r3 - r0, 2, quantile, 0.975)), digits = 3)
+```
+
+# 6. Robustness
+
+```{r robustness}
+# ------------------------------------------------------------------------------
+# 6. Robustness
+# ------------------------------------------------------------------------------
+# (a) Sensitivity of the penalized estimates to the penalty scale (twice as wide)
+fit4_wide <- fit_mnl(X4, y, cluster = d$party_id, sd = 2 * pen_sd[colnames(X4)])
+print(round(cbind(baseline = fit4$par, wider_penalty = fit4_wide$par), 2))
+
+# (b) Collinearity between seat share and vote share
+cat("cor(seat_z, vote_z) =", cor(d$seat_z, d$vote_z), "\n")
+```
+
+# 7. Additional quantities reported in the paper
+
+```{r additional}
+# ------------------------------------------------------------------------------
+# 7. Additional quantities reported in the paper
+# ------------------------------------------------------------------------------
+cat("clusters (parties):", fits_pen$M4$G, "\n")
+
+# (a) M1 vs. intercept-only model (joint LR test of seat and vote share, df = 4)
+null_ll <- sum(table(y) * log(table(y) / length(y)))
+lr_m1   <- 2 * (fits_mle$M1$ll - null_ll)
+cat("M1 vs intercept-only: LR =", lr_m1, "| p =", pchisq(lr_m1, 4, lower.tail = FALSE), "\n")
+
+# (b) Coefficient tables: M3 (plain MLE; paper Table 4), M5 (penalized; ideology rows)
+print(coef_table(fits_mle$M3), digits = 3)
+print(coef_table(fits_pen$M5), digits = 3)
+
+# (c) In-sample classification accuracy vs. modal-category baseline
+acc <- function(fit, cols) {
+  mean(max.col(probs(fit$par, design(cols)), ties.method = "first") - 1 == y)
+}
+cat("Baseline (always independent):", mean(y == 0),
+    "| M1:", acc(fits_mle$M1, models$M1),
+    "| M3:", acc(fits_mle$M3, models$M3),
+    "| M4 (penalized):", acc(fits_pen$M4, models$M4), "\n")
+
+# (d) First differences for prior experience (M4, typical party)
+fd <- function(a, b) data.frame(outcome = outcomes, fd = colMeans(a - b),
+                                lo = apply(a - b, 2, quantile, 0.025),
+                                hi = apply(a - b, 2, quantile, 0.975))
+print(fd(p_chal, p_none), digits = 3)   # previously challenger vs. previously independent
+print(fd(p_inc,  p_none), digits = 3)   # previously incumbent vs. previously independent
+
+# (e) Predicted probabilities for reach = 0 vs. 3 (paper Table 6) and anchor seat share
+print(rbind(summ(r0, "Reach = 0"), summ(r3, "Reach = 3")), digits = 3)
+for (g in c(min(d$ancseat_z), 3)) {
+  print(summ(scenario_probs(draws, list(ancseat_z = g)), paste("Anchor seat z =", round(g, 2))),
+        digits = 3)
+}
+```
+
+# 8. IIA check
+
+```{r iia}
+# ------------------------------------------------------------------------------
+# 8. IIA check (Ward & Ahlquist Ch. 9): Hausman-McFadden test on M3
+#    The multinomial logit assumes the odds of two outcomes do not depend on the
+#    third. Drop one outcome, re-estimate a binary logit on the remaining pair,
+#    and compare its coefficients with the full model's for the retained outcome.
+#    NOTE: the statistic can be negative or unstable when (Vs - Vf) is not
+#    positive definite; treat the test cautiously. M3 is used because the plain
+#    MLE does not exist for M4-M5 (separation).
+# ------------------------------------------------------------------------------
+hausman_iia <- function(fit, X, y, drop_cat) {
+  keep_cat <- setdiff(1:2, drop_cat)
+  idx  <- y != drop_cat
+  Xs   <- X[idx, , drop = FALSE]
+  yb   <- as.numeric(y[idx] == keep_cat)
+  g    <- glm.fit(Xs, yb, family = binomial())
+  mu   <- g$fitted.values
+  Vs   <- solve(crossprod(Xs, Xs * (mu * (1 - mu))))
+  pos  <- ((keep_cat - 1) * fit$K + 1):(keep_cat * fit$K)
+  dif  <- as.numeric(g$coefficients) - as.numeric(fit$par[pos])
+  stat <- tryCatch(as.numeric(t(dif) %*% solve(Vs - fit$V[pos, pos]) %*% dif),
+                   error = function(e) NA_real_)
+  c(stat = stat, df = fit$K, p = pchisq(stat, fit$K, lower.tail = FALSE))
+}
+X3 <- design(models$M3)
+print(rbind("drop challenger coalition" = hausman_iia(fits_mle$M3, X3, y, 2),
+            "drop incumbent coalition"  = hausman_iia(fits_mle$M3, X3, y, 1)), digits = 4)
+```
+
+# 9. Supplementary: candidate viability and anchor capacity by coalition
+
+```{r supplement}
+# ------------------------------------------------------------------------------
+# 9. Supplementary: candidate viability (C) and anchor capacity (P) by coalition
+#    Incumbent vs. challenger coalitions, one observation per coalition.
+#    C = anchor candidate's pre-filing single-choice survey standing (%) from the
+#    candidate-party dyad paper, stored in presidential_survey_C_values.csv. Enter the
+#    2004 Aksyon (Roco) value in that file (left blank it is dropped). 1992 has no C, and the 2022 Bayan Muna bloc
+#    fielded no presidential candidate, so neither enters. With ~10 coalitions the
+#    estimates are descriptive; standard errors are not reliable.
+# ------------------------------------------------------------------------------
+C_tab    <- read.csv(file.path("data", "presidential_survey_C_values.csv"), stringsAsFactors = FALSE)
+C_survey <- setNames(as.numeric(C_tab$C_pct[C_tab$include == "yes"]), C_tab$key[C_tab$include == "yes"])
+
+coal <- d %>%
+  filter(coalition > 0) %>%
+  mutate(key = paste(election_year, coalition_anchor_party, sep = "|")) %>%
+  group_by(key) %>%
+  summarise(P = first(coalition_anchor_seatshare),
+            incumbent = as.numeric(first(coalition) == 1),
+            n_members = n(), .groups = "drop") %>%
+  mutate(C = unname(C_survey[key])) %>%
+  filter(!is.na(C)) %>%
+  mutate(C_z = zs(C), P_z = zs(P))
+print(as.data.frame(coal))
+cat("coalitions:", nrow(coal), "| entrants covered:", sum(coal$n_members), "\n")
+
+# Hand-coded binary logit log-likelihood (the two-outcome special case)
+Xc <- cbind("(Intercept)" = 1, C_z = coal$C_z, P_z = coal$P_z)
+yc <- coal$incumbent
+bin_nll <- function(b, X, y) {
+  z <- drop(X %*% b)
+  -sum(y * z - (pmax(z, 0) + log1p(exp(-abs(z)))))     # stable log(1 + exp(z))
+}
+bin_opt <- optim(rep(0, ncol(Xc)), bin_nll, X = Xc, y = yc, method = "BFGS",
+                 hessian = TRUE, control = list(maxit = 2000, reltol = 1e-12))
+print(data.frame(term = colnames(Xc), b = bin_opt$par,
+                 se = sqrt(diag(solve(bin_opt$hessian)))), digits = 3)
+cat("check vs glm():", round(coef(glm(incumbent ~ C_z + P_z, data = coal,
+                                      family = binomial)), 3), "\n")
+if (max(abs(bin_opt$par)) > 10) message("Large coefficients: possible separation at the coalition level.")
+```
+
+# Session information
+
+```{r session}
+sessionInfo()
+```
