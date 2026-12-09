@@ -15,7 +15,7 @@ knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
 ```
 
 This document reproduces every table, figure, and number in the paper *Party-Level Determinants of
-Electoral Coalition Entry* (`paper/MLE_Final_Paper.tex`). The multinomial logit log-likelihood is
+Electoral Coalition Entry*. The multinomial logit log-likelihood is
 written by hand and maximized with `optim()`; `nnet::multinom()` is used only to validate it.
 
 **Folder layout** (run this file from the replication folder):
