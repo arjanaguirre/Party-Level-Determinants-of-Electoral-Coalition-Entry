@@ -11,7 +11,6 @@
 | `coalition_replication.Rmd` | Reproduces every table, figure, and number in the paper |
 | `data/Party-election_PH_Dataset_updated.xlsx` | Party-election dataset (349 rows; the paper uses the 172 presidential-election rows) |
 | `data/presidential_survey_C_values.csv` | Candidate-viability (C) values for the ten coalition anchors (supplementary analysis) |
-| `data/Aguirre_SurveyDataset.xlsx` | Original presidential survey dataset (source of the C values) |
 | `paper/MLE_Final_Paper.tex` | LaTeX source of the paper |
 | `figures/` | Created when the .Rmd is run |
 
