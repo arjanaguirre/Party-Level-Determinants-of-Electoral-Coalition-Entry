@@ -12,6 +12,7 @@
 | `data/Party-election_PH_Dataset_updated.xlsx` | Party-election dataset (349 rows; the paper uses the 172 presidential-election rows) |
 | `data/presidential_survey_C_values.csv` | Candidate-viability (C) values for the ten coalition anchors (supplementary analysis) |
 | `data/Aguirre_SurveyDataset.xlsx` | Original presidential survey dataset (source of the C values) |
+| `paper/MLE_Final_Paper.tex` | LaTeX source of the paper |
 | `figures/` | Created when the .Rmd is run |
 
 ## How to run
@@ -53,3 +54,4 @@ Electoral data: Commission on Elections (COMELEC) records and the Constituency-L
 ## Checking your run
 
 Compare the knitted output with the paper: the model-comparison table (Table 3), the Model 3 and Model 4 coefficient tables (Tables 4 and 5), the predicted probabilities (Table 6), and the hand-coded versus `nnet::multinom()` check in section 4 of the .Rmd.
+
